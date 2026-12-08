@@ -9,6 +9,7 @@
 
 import logging
 import os
+import re
 
 import requests
 
@@ -35,6 +36,9 @@ def send_markdown(content: str, key: str | None = None) -> bool:
     Returns:
         是否发送成功。未配置 Key 或网络异常时返回 False。
     """
+    sckey = os.environ.get("SCKEY", "").strip()
+    if sckey:
+        return send_sct(content, sckey)
     key = (key or "").strip() or get_webhook_key()
     if not key:
         logger.info("未配置 WECHAT_WEBHOOK_KEY，跳过企业微信推送")
@@ -60,4 +64,53 @@ def send_markdown(content: str, key: str | None = None) -> bool:
         return True
     except Exception as e:
         logger.error(f"企业微信推送异常: {e}")
+        return False
+
+def send_sct(content: str, sendkey: str) -> bool:
+    title = "贴吧签到结果"
+
+    fields = (
+        ("贴吧总数", "总"),
+        ("签到成功", "成"),
+        ("已经签到", "已"),
+        ("被屏蔽的", "屏"),
+        ("签到失败", "败"),
+    )
+
+    parts = []
+    for label, short in fields:
+        match = re.search(rf"^- {label}：\**(\d+)", content, re.M)
+        if match:
+            parts.append(short + match.group(1))
+
+    if len(parts) == len(fields):
+        title = "贴吧 " + " ".join(parts)
+    elif "签到异常" in content:
+        title = "贴吧签到异常"
+        content = "签到异常，请查看 Actions 运行日志。"
+    elif "未获取到关注的贴吧" in content:
+        title = "贴吧签到：未获取到关注列表"
+
+    try:
+        response = requests.post(
+            f"https://sctapi.ftqq.com/{sendkey}.send",
+            json={
+                "title": title[:32],
+                "desp": content,
+            },
+            timeout=15,
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        if not isinstance(result, dict) or result.get("code") != 0:
+            logger.error("Server酱推送失败，请检查密钥、额度和通道")
+            return False
+
+        logger.info("Server酱推送成功")
+        return True
+
+    except (requests.RequestException, ValueError) as exc:
+        logger.error("Server酱推送异常：%s", type(exc).__name__)
         return False
